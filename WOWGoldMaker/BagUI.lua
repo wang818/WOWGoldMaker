@@ -146,8 +146,14 @@ local function NewRow()
     r.pos:SetWidth(70)
     r.pos:SetJustifyH("RIGHT")
     r.pos:SetPoint("RIGHT", r, "RIGHT", -4, 0)
-    r:SetScript("OnClick", function(s)
-        if s.itemID and ns.UI and ns.UI.SearchInAH then
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r:SetScript("OnClick", function(s, button)
+        if not s.itemID then return end
+        if button == "RightButton" then
+            if ns.Merchant and ns.Merchant.ToggleFav then ns.Merchant.ToggleFav(s.itemID) end
+            return
+        end
+        if ns.UI and ns.UI.SearchInAH then
             ns.UI.SearchInAH(s.itemID, s.itemName)
         end
     end)

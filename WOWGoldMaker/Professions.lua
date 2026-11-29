@@ -103,6 +103,10 @@ P.ICON_ID = {
 -- Trade_Alchemy 是真实存在的经典贴图 (HandyNotes_NPCs 的 forever 分支就在用它), 可以直接写名字。
 P.ICON_TEX = {
     ["alchemy"] = "Interface\\Icons\\trade_alchemy",
+    ["tailoring"] = "Interface\\Icons\\Trade_Tailoring",
+    ["leatherworking"] = "Interface\\Icons\\Trade_Leatherworking",
+    ["engineering"] = "Interface\\Icons\\Trade_Engineering",
+    ["blacksmithing"] = "Interface\\Icons\\Trade_BlackSmithing",
 }
 
 -- iconSpell / iconItem 只用于"这个专业的代表图标", 不参与配方数据。
@@ -134,6 +138,39 @@ P.LIST = {
         iconSpell   = 2330,      -- 初级治疗药水 → 药水图标 (兜底)
         iconItem    = 118,       -- 初级治疗药水 (物品)
         note        = "药水 · 药剂 · 合剂 · 转化",
+    },
+    {
+        key         = "tailoring",
+        name        = "裁缝",
+        skillLine   = 197,
+        iconTexture = P.ICON_TEX["tailoring"],
+        iconSpell   = 2963,      -- 裁缝技能 (兜底)
+        iconItem    = 2996,      -- 亚麻布卷 (物品)
+        note        = "布卷 · 布甲 · 背包",
+    },
+    {
+        key         = "leatherworking",
+        name        = "制皮",
+        skillLine   = 165,
+        iconTexture = P.ICON_TEX["leatherworking"],
+        iconItem    = 2318,      -- 轻皮 (物品)
+        note        = "皮甲 · 皮料 · 背包",
+    },
+    {
+        key         = "engineering",
+        name        = "工程学",
+        skillLine   = 202,
+        iconTexture = P.ICON_TEX["engineering"],
+        iconItem    = 4359,      -- 铜质调节器 (物品)
+        note        = "炸弹 · 枪械 · 零件",
+    },
+    {
+        key         = "blacksmithing",
+        name        = "锻造",
+        skillLine   = 164,
+        iconTexture = P.ICON_TEX["blacksmithing"],
+        iconItem    = 2840,      -- 铜锭 (物品)
+        note        = "武器 · 板甲 · 磨刀石",
     },
 }
 

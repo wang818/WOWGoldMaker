@@ -29,10 +29,10 @@ local SCALE_MAX       = 2.6    -- 缩放上限, 防止 4K 下贴图糊成一片
 local PAD      = 20      -- 左右内边距
 local TOP_Y    = -10     -- 顶栏顶部
 local TAB_Y    = -44     -- 页签行顶部
-local TAB2_Y   = -68     -- 专业页签下面那一行: 材料汇总 / 商人 / 自动 / 赚金
+local TAB2_Y   = -92     -- 专业页签下面那一行: 材料汇总 / 商人 / 自动 / 赚金 (页签最多两行)
 local TAB_H    = 20      -- 页签 / 小按钮高度
 local TAB_W    = 78      -- 专业页签宽度
-local LIST_Y   = -96     -- 列表区顶部 (按钮行占了一行, 整体下移)
+local LIST_Y   = -144    -- 列表区顶部 (页签两行 + 按钮行 + 搜索行)
 local LIST_BOT = 10      -- 列表区距面板底部
 -- 列表改成「可变高的块」: 每条配方 = 一行商品 + 若干行材料 (一样材料一行),
 -- 材料行左缩进一个商品图标的宽度, 空出来的那一段画从属虚线连回商品行。
@@ -90,6 +90,7 @@ local profIcons = {}       -- key -> 页签图标纹理
 local rows = {}            -- 列表行池
 
 local scroll, listContent, track, thumb, sbar
+local searchEdit
 local noticeFrame, noticeText, noticeToken   -- 页面内浮层提示
 
 local curKey  = "first-aid"   -- 当前专业
@@ -100,14 +101,29 @@ local profitRun    = 0        -- 赚金查价轮次 (点「全部」时取消)
 local profitBusyItem = nil    -- 正在查价的物品 (行上按钮显示「查价中」)
 local profitByProf = {}       -- 按专业缓存: key -> { filter = bool, cache = {item -> profit}, at = 查价完成时间 }
 local PROFIT_TTL = 3600       -- 赚金查价结果缓存 1 小时, 有效期内不再重复查
+local profitBusy = false      -- 正在逐条查价 (赚钱按钮变「停止」)
+local PAGE_SIZE = 20          -- 配方列表一次只画 20 条, 滚到底再加载
+local visibleCount = PAGE_SIZE
+local totalItems = 0
+local lastListKey, lastListMode
 
 -- 取/建某个专业的赚金状态 (切换专业时保留各自的查价结果和过滤开关)
+-- 结果写进 db (SavedVariables), 重载后仍然有效
 local function ProfitState(key)
     key = key or curKey
-    local st = profitByProf[key]
+    local db = ns.DB and ns.DB()
+    if not db then db = { profitByProf = profitByProf } end
+    if not db.profitByProf then db.profitByProf = {} end
+    local st = db.profitByProf[key]
     if not st then
         st = { filter = false, cache = {}, at = nil }
-        profitByProf[key] = st
+        db.profitByProf[key] = st
+    end
+    -- 存档回读时数字键会变成字符串, 这里转回数字
+    if st.cache then
+        local fixed = {}
+        for k, v in pairs(st.cache) do fixed[tonumber(k) or k] = v end
+        st.cache = fixed
     end
     return st
 end
@@ -671,13 +687,18 @@ end
 
 local function BuildTabs(f)
     local list = (ns.Prof and ns.Prof.LIST) or {}
-    local x = PAD
+    -- 一行放不下就换行 (520 宽里 7 个专业排成 5 + 2)
+    local perRow = math.max(1, math.floor((contentW - PAD * 2 + 6) / (TAB_W + 6)))
+    local i = 0
 
     for _, prof in ipairs(list) do
+        local col = i % perRow
+        local row = math.floor(i / perRow)
         local tab = CreateFrame("Button", nil, f)
         tab:SetSize(TAB_W, TAB_H)
-        tab:SetPoint("TOPLEFT", f, "TOPLEFT", x, TAB_Y)
-        x = x + TAB_W + 6
+        tab:SetPoint("TOPLEFT", f, "TOPLEFT",
+            PAD + col * (TAB_W + 6), TAB_Y - row * (TAB_H + 4))
+        i = i + 1
 
         local bg = tab:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints(true)
@@ -721,7 +742,7 @@ local function BuildTabs(f)
     -- 专业页签下面一行 (从右往左): 材料汇总 / 商人 / 自动购买 / 赚金
     -- 商人货架和自动购买列表都是独立窗口, 这里只放入口
     local sw = MakeMiniButton(f, 58, TAB_H, "材料汇总")
-    sw:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD - 6), TAB2_Y)
+    sw:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, TAB2_Y)
     sw:SetScript("OnClick", function()
         curMode = (curMode == "list") and "mats" or "list"
         sw.text:SetText(curMode == "list" and "材料汇总" or "配方列表")
@@ -730,7 +751,7 @@ local function BuildTabs(f)
     refs.switchBtn = sw
 
     local vendorBtn = MakeMiniButton(f, 46, TAB_H, "商人")
-    vendorBtn:SetPoint("RIGHT", sw, "LEFT", -6, 0)
+    vendorBtn:SetPoint("LEFT", sw, "RIGHT", 6, 0)
     vendorBtn:SetScript("OnClick", function()
         if ns.MerchantUI and ns.MerchantUI.Toggle then ns.MerchantUI.Toggle() end
     end)
@@ -754,7 +775,7 @@ local function BuildTabs(f)
 
     -- 自动购买入口: 打开商人货架的「自动」页, 在那儿改上限或删条目
     local autoBtn = MakeMiniButton(f, 34, TAB_H, "自动")
-    autoBtn:SetPoint("RIGHT", vendorBtn, "LEFT", -6, 0)
+    autoBtn:SetPoint("LEFT", vendorBtn, "RIGHT", 6, 0)
     autoBtn:SetScript("OnClick", function()
         if ns.AutoBuyUI and ns.AutoBuyUI.Toggle then ns.AutoBuyUI.Toggle() end
     end)
@@ -778,8 +799,10 @@ local function BuildTabs(f)
 
     -- 赚钱: 和赚金一样的逻辑 (逐条查价, 只保留赚钱的), 常驻
     local earnBtn = MakeMiniButton(f, 40, TAB_H, "赚钱")
-    earnBtn:SetPoint("RIGHT", autoBtn, "LEFT", -6, 0)
-    earnBtn:SetScript("OnClick", function() ns.UI.FindProfit() end)
+    earnBtn:SetPoint("LEFT", autoBtn, "RIGHT", 6, 0)
+    earnBtn:SetScript("OnClick", function()
+        if profitBusy then ns.UI.StopProfit() else ns.UI.FindProfit() end
+    end)
     earnBtn:SetScript("OnEnter", function(s)
         s.bg:SetVertexColor(1, 1, 1, 0.20)
         s.text:SetTextColor(T.rgb(C.text))
@@ -799,7 +822,7 @@ local function BuildTabs(f)
 
     -- 赚金/全部: 切换过滤状态 (查过赚金后显示「全部」, 点击恢复)
     local profitBtn = MakeMiniButton(f, 40, TAB_H, "赚金")
-    profitBtn:SetPoint("RIGHT", earnBtn, "LEFT", -6, 0)
+    profitBtn:SetPoint("LEFT", earnBtn, "RIGHT", 6, 0)
     profitBtn:SetScript("OnClick", function() ns.UI.ToggleProfit() end)
     profitBtn:SetScript("OnEnter", function(s)
         s.bg:SetVertexColor(1, 1, 1, 0.20)
@@ -820,7 +843,7 @@ local function BuildTabs(f)
 
     -- 在售商品: 列出自己的挂单, 查最低价/排名, 快速上架
     local listingsBtn = MakeMiniButton(f, 40, TAB_H, "在售")
-    listingsBtn:SetPoint("RIGHT", profitBtn, "LEFT", -6, 0)
+    listingsBtn:SetPoint("LEFT", profitBtn, "RIGHT", 6, 0)
     listingsBtn:SetScript("OnClick", function()
         if ns.ListingsUI and ns.ListingsUI.Toggle then ns.ListingsUI.Toggle() end
     end)
@@ -843,7 +866,7 @@ local function BuildTabs(f)
 
     -- 背包: 列出背包里的物品, 点一行到拍卖行搜索
     local bagBtn = MakeMiniButton(f, 40, TAB_H, "背包")
-    bagBtn:SetPoint("RIGHT", listingsBtn, "LEFT", -6, 0)
+    bagBtn:SetPoint("LEFT", listingsBtn, "RIGHT", 6, 0)
     bagBtn:SetScript("OnClick", function()
         if ns.BagUI and ns.BagUI.Toggle then ns.BagUI.Toggle() end
     end)
@@ -863,6 +886,29 @@ local function BuildTabs(f)
         GameTooltip:Hide()
     end)
     refs.bagBtn = bagBtn
+
+    -- 收藏: 从商人货架窗口挪到首页, 放在背包左边, 打开「我的收藏」页
+    local favBtn = MakeMiniButton(f, 40, TAB_H, "收藏")
+    favBtn:SetPoint("LEFT", bagBtn, "RIGHT", 6, 0)
+    favBtn:SetScript("OnClick", function()
+        if ns.MerchantUI and ns.MerchantUI.ShowFav then ns.MerchantUI.ShowFav() end
+    end)
+    favBtn:SetScript("OnEnter", function(s)
+        s.bg:SetVertexColor(1, 1, 1, 0.20)
+        s.text:SetTextColor(T.rgb(C.text))
+        GameTooltip:SetOwner(s, "ANCHOR_CURSOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("我的收藏", 1, 0.82, 0.35)
+        GameTooltip:AddLine("|cff8a929e打开商人货架里收藏的物品|r", 0.82, 0.84, 0.88)
+        GameTooltip:AddLine("|cff8a929e/wgm 收藏|r", 0.55, 0.58, 0.62)
+        GameTooltip:Show()
+    end)
+    favBtn:SetScript("OnLeave", function(s)
+        s.bg:SetVertexColor(1, 1, 1, 0.10)
+        s.text:SetTextColor(T.rgb(C.muted))
+        GameTooltip:Hide()
+    end)
+    refs.favBtn = favBtn
 end
 
 UpdateTabs = function()
@@ -1106,6 +1152,11 @@ local function ScrollPixels(px)
     if v < 0 then v = 0 elseif v > m then v = m end
     scroll:SetVerticalScroll(v)
     if UpdateThumb then UpdateThumb() end
+    -- 滚到底部就再放出 20 条
+    if visibleCount < totalItems and v >= m - 24 then
+        visibleCount = visibleCount + PAGE_SIZE
+        RenderList(true)
+    end
 end
 
 UpdateThumb = function()
@@ -1210,6 +1261,30 @@ local function BuildScrollBar(f)
 end
 
 local function BuildList(f)
+    -- 列表上方的搜索框: 按配方名 / 材料名过滤
+    local box = T.Glass(f, 190, 20, "card")
+    box:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, LIST_Y + 26)
+    box:EnableMouse(true)
+
+    local hint = T.Text(box, 9, C.faint)
+    hint:SetPoint("LEFT", 8, 0)
+    hint:SetText("搜索配方 / 材料")
+
+    searchEdit = CreateFrame("EditBox", nil, box)
+    searchEdit:SetPoint("LEFT", 8, 0)
+    searchEdit:SetPoint("RIGHT", -8, 0)
+    searchEdit:SetHeight(14)
+    searchEdit:SetAutoFocus(false)
+    searchEdit:SetFont(T.FontFile(), 9, "")
+    searchEdit:SetTextColor(T.rgb(C.text))
+    searchEdit:SetScript("OnEscapePressed", function(s) s:ClearFocus() end)
+    searchEdit:SetScript("OnTextChanged", function(s)
+        hint:SetShown((s:GetText() or "") == "")
+        visibleCount = PAGE_SIZE
+        RenderList(true)
+    end)
+    box:SetScript("OnMouseUp", function() searchEdit:SetFocus() end)
+
     scroll = CreateFrame("ScrollFrame", nil, f)
     scroll:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, LIST_Y)
     scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -(PAD + 8), LIST_BOT)
@@ -1503,7 +1578,12 @@ local function MakeCell(r, k)
     c:SetScript("OnLeave", function(s) c.hoverOff(s) end)
     -- 左键点这一行 = 在拍卖行里搜这样材料 (买价那一格有自己的点击, 不冲突)
     c:SetScript("OnMouseUp", function(_, button)
-        if button ~= "LeftButton" or not c.itemID then return end
+        if not c.itemID then return end
+        if button == "RightButton" then
+            if ns.Merchant and ns.Merchant.ToggleFav then ns.Merchant.ToggleFav(c.itemID) end
+            return
+        end
+        if button ~= "LeftButton" then return end
         ns.UI.SearchInAH(c.itemID, c.matName or PlainText(c.name and c.name:GetText()))
     end)
 
@@ -1654,6 +1734,11 @@ local function GetRow(i)
         ns.UI.ShowRowTooltip(s, r)
     end)
     r:SetScript("OnMouseUp", function(_, button)
+        if not r.itemID then return end
+        if button == "RightButton" then
+            if ns.Merchant and ns.Merchant.ToggleFav then ns.Merchant.ToggleFav(r.itemID) end
+            return
+        end
         if button ~= "LeftButton" then return end
         ns.UI.SearchInAH(r.itemID,
             r.rec and r.rec.name or PlainText(r.title and r.title:GetText()))
@@ -1818,7 +1903,23 @@ RenderList = function(keepScroll)
     if not listContent or not scroll then return end
     if not (ns.Prof and ns.Prof.byKey and ns.Prof.byKey[curKey]) then return end
 
+    -- 切专业 / 切材料汇总时, 分页回到第一批
+    if curKey ~= lastListKey or curMode ~= lastListMode then
+        visibleCount = PAGE_SIZE
+        lastListKey, lastListMode = curKey, curMode
+    end
+
     local recipes = (ns.Prof.Get and ns.Prof.Get(curKey)) or {}
+
+    -- 搜索: 只看配方产物名, 不匹配原材料
+    local sq = (searchEdit and searchEdit:GetText() or ""):lower()
+    if sq ~= "" then
+        local kept = {}
+        for _, rec in ipairs(recipes) do
+            if (rec.name or ""):lower():find(sq, 1, true) then kept[#kept + 1] = rec end
+        end
+        recipes = kept
+    end
 
     -- 赚金模式: 每查完一行就判断 —— 未查价的先留着, 查过且不赚钱的隐藏, 保持原顺序
     if profitFilter then
@@ -1838,15 +1939,18 @@ RenderList = function(keepScroll)
         items = recipes
     end
 
+    totalItems = #items
+    local shown = math.min(#items, visibleCount)
+
     local w = scroll:GetWidth() or (contentW - PAD * 2 - 8)
     if w < 100 then w = contentW - PAD * 2 - 8 end
     listContent:SetWidth(w)
 
     -- 块高随材料数变化 (商品行 + n 个材料行), 所以位置得一条条累加, 不能再用 i * 行高
     local y = 0
-    for i = 1, math.max(#rows, #items) do
+    for i = 1, math.max(#rows, shown) do
         local r = rows[i]
-        if i <= #items then
+        if i <= shown then
             if not r then r = GetRow(i) end
             r:Show()
             r:SetWidth(w)
@@ -3430,6 +3534,8 @@ function ns.UI.FindProfit()
 
     profitRun = profitRun + 1
     local run = profitRun
+    profitBusy = true
+    if refs.earnBtn then refs.earnBtn.text:SetText("停止") end
     st.cache = {}
     profitCache = st.cache
     profitFilter = true
@@ -3446,6 +3552,8 @@ function ns.UI.FindProfit()
         i = i + 1
         local rec = list[i]
         if not rec then
+            profitBusy = false
+            if refs.earnBtn then refs.earnBtn.text:SetText("赚钱") end
             local profitable, best = 0, nil
             for _, r in ipairs(list) do
                 local p = profitCache[r.item]
@@ -3486,6 +3594,16 @@ end
 
 -- 总开关和全局间隔已经去掉: 打开自动购买列表页就按每一行自己的频率扫描。
 -- 这个入口保留成兼容函数 —— 老快捷键/老代码调到它时, 直接打开自动购买列表。
+-- 停止赚金查价 (赚钱按钮查价中会变成「停止」)
+function ns.UI.StopProfit()
+    profitRun = profitRun + 1
+    profitBusy = false
+    profitBusyItem = nil
+    if refs.earnBtn then refs.earnBtn.text:SetText("赚钱") end
+    if RenderList then RenderList() end
+    ns.UI.Notify("已停止查价", 3)
+end
+
 -- 恢复完整配方列表 (赚金/全部 按钮的「全部」状态)
 function ns.UI.ShowAllRecipes()
     profitRun = profitRun + 1

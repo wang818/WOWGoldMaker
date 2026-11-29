@@ -16,7 +16,8 @@ const SRC = 'D:/wow/client/World of Warcraft/_forever_/Interface/AddOns/Dungeons
 const OUT = 'D:/works/wow/WOWGoldMaker/WOWGoldMaker/ProfData.lua';
 
 // 要导出的专业
-const WANTED = ['first-aid', 'cooking', 'alchemy'];
+const WANTED = ['first-aid', 'cooking', 'alchemy', 'tailoring',
+                'leatherworking', 'engineering', 'blacksmithing'];
 
 // 括号平衡读取, 正确处理字符串里的括号
 function readBalanced(s, i) {

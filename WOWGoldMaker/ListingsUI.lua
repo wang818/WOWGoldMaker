@@ -233,6 +233,14 @@ local function NewRow()
     r.rank:SetJustifyH("RIGHT")
     r.rank:SetPoint("RIGHT", r, "RIGHT", -10, 0)
 
+    -- 右键收藏
+    r:SetScript("OnMouseUp", function(s, button)
+        if button == "RightButton" and s.itemID
+            and ns.Merchant and ns.Merchant.ToggleFav then
+            ns.Merchant.ToggleFav(s.itemID)
+        end
+    end)
+
     -- 悬停看排名明细: 按价格档算, 同价视为后上架排前面
     r:SetScript("OnEnter", function(s)
         if not (GameTooltip and s.entry) then return end

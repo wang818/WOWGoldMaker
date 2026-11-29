@@ -37,6 +37,7 @@ local DEFAULTS = {
     pos        = { point = "RIGHT", relPoint = "RIGHT", x = 0, y = 0 },   -- 屏幕右侧垂直居中
     strata     = "DIALOG",                                -- 主面板层级 (DIALOG = 压在 EllesmereUI 上层)
     prices     = {},                                      -- 拍卖行价格缓存: itemID -> { unit, n, ts }
+    profitByProf = {},                                    -- 赚金查价结果 (按专业, 存进存档文件)
     npcBuy     = {},                                      -- NPC 购买价 (手动录入): itemID -> 铜
     vendorSeen = {},                                      -- 商人货架上实测到的价: itemID -> 铜
     favItems   = {},                                      -- 我的收藏: itemID -> 收藏时间 (os.time)

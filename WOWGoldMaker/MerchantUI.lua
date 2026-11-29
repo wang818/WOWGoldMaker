@@ -77,6 +77,8 @@ local sellProfitRun = 0      -- 轮次 (再点一次可取消)
 local sellProfitBusy = false -- 正在逐条查价 (按钮显示「查价中」)
 local sellProfitUnit = {}    -- itemID -> 查到的 AH 最低单价 (行上显示用)
 local sellBusyItem = nil     -- 正在查价的物品 ID (该行背景变黄 + 按钮查价中)
+local PAGE_SIZE = 20         -- 商人货架一次只画 20 条, 滚到底再加载
+local visibleCount = PAGE_SIZE
 local SELL_PROFIT_TTL = 3600 -- 赚金缓存 1 小时
 
 -- 前向声明 (下面几处互相引用)
@@ -291,6 +293,17 @@ local function FavStore()
     local db = ns.DB and ns.DB()
     if not db then return nil end
     db.favItems = db.favItems or {}
+    -- 存档回读时数字键会变成字符串, 转回数字 (否则收藏页/IsFav 都找不到)
+    local t = db.favItems
+    local needFix = false
+    for k in pairs(t) do
+        if type(k) == "string" then needFix = true; break end
+    end
+    if needFix then
+        local out = {}
+        for k, v in pairs(t) do out[tonumber(k) or k] = v end
+        db.favItems = out
+    end
     return db.favItems
 end
 
@@ -308,11 +321,15 @@ end
 function M.ToggleFav(id)
     local t = FavStore()
     if not t or not id then return false end
+    local name = (type(GetItemInfo) == "function" and GetItemInfo(id))
+        or ("物品 #" .. tostring(id))
     if t[id] then
         t[id] = nil
+        if ns.Print then ns.Print(format("|cff8a929e已取消收藏|r %s", name)) end
         return false
     end
     t[id] = Stamp()
+    if ns.Print then ns.Print(format("|cffe8c25a★ 已收藏|r %s", name)) end
     return true
 end
 
@@ -323,6 +340,25 @@ function M.FavCount()
     return n
 end
 
+-- 专业配方索引: itemID -> 配方 (收藏页展开材料用)
+local recipeByItem
+local function FindRecipe(id)
+    if not recipeByItem then
+        recipeByItem = {}
+        local P = ns.Prof
+        if P and P.LIST and P.Get then
+            for _, p in ipairs(P.LIST) do
+                for _, rec in ipairs(P.Get(p.key) or {}) do
+                    if rec.item and not recipeByItem[rec.item] then
+                        recipeByItem[rec.item] = rec
+                    end
+                end
+            end
+        end
+    end
+    return recipeByItem[id]
+end
+
 -- 收藏记录: 按收藏时间倒序。收藏了但快照里已经没有的 id 直接跳过 (数据换版时不至于崩)。
 function M.FavRecords()
     local d = M.Index()
@@ -330,8 +366,18 @@ function M.FavRecords()
     local out = {}
     if not t then return out end
     for id in pairs(t) do
-        local rec = d.byID[id]
-        if rec then out[#out + 1] = rec end
+        local src = d.byID[id]
+        local rec
+        if src then
+            -- 复制一份: 收藏页要给记录挂 recipe, 不能改到商人货架的原记录
+            rec = {}
+            for k, v in pairs(src) do rec[k] = v end
+        else
+            -- 收藏了但不在商人货架 (首页材料/背包/在售): 造一条最小记录
+            rec = { id = id, npcs = {}, price = nil }
+        end
+        rec.recipe = FindRecipe(id)
+        out[#out + 1] = rec
     end
     local function when(r) return t[r.id] or 0 end
     table.sort(out, function(a, b)
@@ -517,14 +563,24 @@ function M.BuildView(list, openSet, rowH)
         y = y + rowH
 
         if openSet[rec.id] then
-            for _, npcID in ipairs(rec.npcs) do
-                v.n = v.n + 1
-                v.entries[v.n] = {
-                    rec = rec,
-                    npc = d.npcs[npcID] or { id = npcID, name = "", zone = 0, coord = "", fac = "N" },
-                }
-                v.off[v.n] = y
-                y = y + NPC_H
+            if rec.recipe then
+                -- 专业制作产物: 展开原材料
+                for _, m in ipairs(rec.recipe.mats or {}) do
+                    v.n = v.n + 1
+                    v.entries[v.n] = { rec = rec, mat = m }
+                    v.off[v.n] = y
+                    y = y + NPC_H
+                end
+            else
+                for _, npcID in ipairs(rec.npcs) do
+                    v.n = v.n + 1
+                    v.entries[v.n] = {
+                        rec = rec,
+                        npc = d.npcs[npcID] or { id = npcID, name = "", zone = 0, coord = "", fac = "N" },
+                    }
+                    v.off[v.n] = y
+                    y = y + NPC_H
+                end
             end
         end
     end
@@ -714,6 +770,11 @@ local function ScrollPixels(px)
     if v < 0 then v = 0 elseif v > m then v = m end
     scroll:SetVerticalScroll(v)
     Render()
+    -- 滚到底部就再放出 20 条
+    if visibleCount < #filtered and v >= m - 24 then
+        visibleCount = visibleCount + PAGE_SIZE
+        ApplyQuery()
+    end
 end
 
 UpdateThumb = function()
@@ -887,9 +948,18 @@ local function ApplyAhPrice(r)
     end
 
     if r.profitText then
-        local npcBuy = PriceOf(rec)
-        if npcBuy and npcBuy > 0 then
-            local profit = math.floor(r.ahUnit * 0.95) - npcBuy
+        local profit = r.ahProfit
+        if profit == nil then
+            local base = PriceOf(rec)
+            if not (base and base > 0) and rec.recipe then
+                local pv = ns.Auction and ns.Auction.Preview and ns.Auction.Preview(rec.recipe)
+                base = pv and pv.cost
+            end
+            if base and base > 0 then
+                profit = math.floor(r.ahUnit * 0.95) - base
+            end
+        end
+        if profit then
             if profit >= 0 then
                 r.profitText:SetTextColor(0.30, 0.80, 0.50)
                 r.profitText:SetText("盈 " .. MoneyPlain(profit))
@@ -918,12 +988,16 @@ local function QuoteRow(r)
 
     r.quoteBtn:Disable()
     r.quoteBtn.txt:SetText("查价中")
-    AH.CheckRecipe({ item = rec.id, mats = {}, made = 1 }, function(out)
+    -- 制作产物: 连材料一起查, out.profit 就是扣税后的盈亏
+    local target = rec.recipe or { item = rec.id, mats = {}, made = 1 }
+    AH.CheckRecipe(target, function(out)
         if not r.entry or r.entry.rec.id ~= rec.id then return end
         r.quoteBtn:Enable()
         r.quoteBtn.txt:SetText("查价")
         local pe = out and out.unit and out.unit[rec.id]
-        r.ahUnit = pe and pe.unit or nil
+        local cached = AH.Price(rec.id)
+        r.ahUnit = (pe and pe.unit) or (cached and cached.unit) or nil
+        r.ahProfit = out and out.profit or nil
         ApplyAhPrice(r)
     end, nil, true)
 end
@@ -1428,6 +1502,7 @@ local function PaintItem(r, e, y, cw)
     local rec = e.rec
     if r.entry and r.entry.rec.id ~= rec.id then
         r.ahUnit = nil
+        r.ahProfit = nil
     end
     r.entry = e
     r.open = expanded[rec.id] and true or false
@@ -1452,8 +1527,10 @@ local function PaintItem(r, e, y, cw)
         r.bg:SetColorTexture(1, 1, 1, r.open and 0.05 or 0)
     end
     PaintStar(r)
-    r.caret:SetText((not isAuto and #rec.npcs > 0) and (r.open and "-" or "+") or "")
-    r.caretBtn:SetShown((not isAuto) and #rec.npcs > 0)
+    local hasChild = (not isAuto) and (
+        (rec.recipe and #(rec.recipe.mats or {}) > 0) or #rec.npcs > 0)
+    r.caret:SetText(hasChild and (r.open and "-" or "+") or "")
+    r.caretBtn:SetShown(hasChild)
     r.icon:SetTexture(IconOf(rec))
     r.title:SetText(ItemName(rec, true))
 
@@ -1521,10 +1598,24 @@ local function PaintItem(r, e, y, cw)
         r.price:SetPoint("RIGHT", r, "RIGHT", -150, 0)
         r.cnt:ClearAllPoints()
         r.cnt:SetPoint("RIGHT", r.price, "LEFT", -6, 0)
-        r.cnt:SetText(format("%d 家", #rec.npcs))
-        r.price:SetTextColor(T.rgb(C.gold))
+        r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
         local price = PriceOf(rec)
-        r.price:SetText(price and PriceText(price) or "|cff8a929e无价|r")
+        if price then
+            r.price:SetTextColor(T.rgb(C.gold))
+            r.price:SetText(PriceText(price))
+        elseif rec.recipe then
+            -- 制作产物没有 NPC 买价: 显示拍卖行材料成本
+            local pv = ns.Auction and ns.Auction.Preview and ns.Auction.Preview(rec.recipe)
+            if pv and pv.cost then
+                r.price:SetTextColor(T.rgb(C.muted))
+                r.price:SetText("成本 " .. MoneyPlain(pv.cost))
+            else
+                r.price:SetTextColor(T.rgb(C.faint))
+                r.price:SetText("材料未查价")
+            end
+        else
+            r.price:SetText("")
+        end
         -- 赚金批量查过价的物品: 重画后仍然显示 AH 价和盈亏
         if not r.ahUnit and sellProfitUnit[rec.id] then
             r.ahUnit = sellProfitUnit[rec.id]
@@ -1565,6 +1656,26 @@ local function PaintNpc(r, e, y, cw)
     end
 end
 
+-- 材料子行: 收藏页展开制作产物时列出它的原材料
+local function PaintMat(r, e, y, cw)
+    local m = e.mat
+    r.entry = e
+    PlaceRow(r, y, cw)
+
+    local nameW = math.min(200, cw * 0.5)
+    r.title:SetWidth(nameW)
+    r.title:SetText(format("%s  ×%d", m.name or ("#" .. tostring(m.id)), m.count or 1))
+
+    local price = ns.Auction and ns.Auction.Price(m.id)
+    r.zone:ClearAllPoints()
+    r.zone:SetPoint("LEFT", r.title, "RIGHT", 8, 0)
+    r.zone:SetText((price and price.unit) and ("拍卖行 " .. MoneyPlain(price.unit)) or "")
+    r.zone:SetWidth(math.max(60, cw - nameW - 34 - 40))
+
+    r.fac:SetText("材料")
+    r.fac:SetTextColor(T.rgb(C.faint))
+end
+
 -- 二分找第一个「顶部还没滚过去」的行
 local function FirstVisible(top)
     local lo, hi, ans = 1, view.n, 1
@@ -1593,7 +1704,9 @@ Render = function()
         local y = view.off[i] - top
         if y > h then break end
         local e = view.entries[i]
-        if e.npc then
+        if e.mat then
+            PaintMat(GetNpcRow(), e, view.off[i], cw)
+        elseif e.npc then
             PaintNpc(GetNpcRow(), e, view.off[i], cw)
         else
             PaintItem(GetItemRow(), e, view.off[i], cw)
@@ -1729,7 +1842,11 @@ ApplyQuery = function(resetScroll)
         list = kept
     end
     filtered = list
-    view = M.BuildView(filtered, expanded, page == "auto" and AUTO_H or ITEM_H)
+    -- 分页: 一次只画前 visibleCount 条; 切页/搜索/筛选时回到第一批
+    if resetScroll then visibleCount = PAGE_SIZE end
+    local shown = {}
+    for i = 1, math.min(#list, visibleCount) do shown[i] = list[i] end
+    view = M.BuildView(shown, expanded, page == "auto" and AUTO_H or ITEM_H)
 
     if listContent then
         listContent:SetHeight(math.max(1, view.height))
@@ -1940,14 +2057,10 @@ local function BuildTitle(parent)
     local close = T.CloseButton(parent, function() ns.MerchantUI.Hide() end)
     close:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -(PAD - 6), TITLE_Y - 4)
 
-    -- 三个页签就是「三个页面」: 全部货架 / 我的收藏 / 自动购买。件数直接写在页签上。
+    -- 货架页签; 「我的收藏」入口已挪到首页按钮行 (背包左边)
     shopTab = NewChip(parent, 46, 18, "货架")
     shopTab:SetPoint("LEFT", title, "RIGHT", 10, 0)
     shopTab:SetScript("OnClick", function() SetPage("shop") end)
-
-    favTab = NewChip(parent, 62, 18, "收藏 0")
-    favTab:SetPoint("LEFT", shopTab, "RIGHT", 4, 0)
-    favTab:SetScript("OnClick", function() SetPage("fav") end)
 
     countText = T.Text(parent, F_TIP + 1, C.muted)
     countText:SetPoint("RIGHT", close, "LEFT", -10, 0)
