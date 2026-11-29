@@ -948,16 +948,15 @@ local function ApplyAhPrice(r)
     end
 
     if r.profitText then
-        local profit = r.ahProfit
-        if profit == nil then
-            local base = PriceOf(rec)
-            if not (base and base > 0) and rec.recipe then
-                local pv = ns.Auction and ns.Auction.Preview and ns.Auction.Preview(rec.recipe)
-                base = pv and pv.cost
-            end
-            if base and base > 0 then
-                profit = math.floor(r.ahUnit * 0.95) - base
-            end
+        -- 盈亏 = AH 售价 - 成本 (配方产物用材料成本, 其它用 NPC 买价)
+        local base = PriceOf(rec)
+        if not (base and base > 0) and rec.recipe then
+            local pv = ns.Auction and ns.Auction.Preview and ns.Auction.Preview(rec.recipe)
+            base = pv and pv.cost
+        end
+        local profit
+        if base and base > 0 and r.ahUnit then
+            profit = r.ahUnit - base
         end
         if profit then
             if profit >= 0 then

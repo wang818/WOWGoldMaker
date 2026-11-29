@@ -38,7 +38,7 @@ local LIST_BOT = 10      -- 列表区距面板底部
 -- 材料行左缩进一个商品图标的宽度, 空出来的那一段画从属虚线连回商品行。
 local PRODUCT_H   = 26   -- 商品行高 (商品名 + 售价 两行)
 local MAT_LINE_H  = 13   -- 材料行高 (一样材料一行)
-local MAT_INDENT  = 22   -- 材料行左缩进 = 商品图标列宽
+local MAT_INDENT  = 32   -- 材料行左缩进 = 商品图标列宽 + 收藏星标
 local MAT_ICON    = 9    -- 材料行图标尺寸
 local MAT_PRICE_W = 84   -- 材料行右侧金额宽度
 local MAT_RIGHT   = 54   -- 材料行右边界: 给「买入 / 自动」两个小按钮 (22 + 2 + 22 + 边距) 留位,
@@ -929,7 +929,7 @@ end
 -- 行内分栏: 图标 / 商品名 / 技能 / 盈亏 / 查价
 -- 材料不再挤在商品行里 (那样 4 样材料每样只有 30px), 改成竖排在下面, 所以商品行的
 -- 剩余宽度全部给商品名, 长名字基本不会被截断了。
-local ROW_ICON_W = 22    -- 图标列宽度 (含与文字的间距)
+local ROW_ICON_W = 32    -- 图标列 + 收藏星标宽度 (含与文字的间距)
 local ROW_GAP    = 8     -- 列间距
 local REQ_W      = 22    -- 技能等级 [300] 的宽度
 
@@ -1578,12 +1578,7 @@ local function MakeCell(r, k)
     c:SetScript("OnLeave", function(s) c.hoverOff(s) end)
     -- 左键点这一行 = 在拍卖行里搜这样材料 (买价那一格有自己的点击, 不冲突)
     c:SetScript("OnMouseUp", function(_, button)
-        if not c.itemID then return end
-        if button == "RightButton" then
-            if ns.Merchant and ns.Merchant.ToggleFav then ns.Merchant.ToggleFav(c.itemID) end
-            return
-        end
-        if button ~= "LeftButton" then return end
+        if button ~= "LeftButton" or not c.itemID then return end
         ns.UI.SearchInAH(c.itemID, c.matName or PlainText(c.name and c.name:GetText()))
     end)
 
@@ -1599,6 +1594,14 @@ local function GetCell(r, k)
         r.cells[k] = c
     end
     return c
+end
+
+-- 收藏星标: 实心 = 已收藏
+local function PaintFavRow(r)
+    if not (r.favText and r.itemID) then return end
+    local on = ns.Merchant and ns.Merchant.IsFav and ns.Merchant.IsFav(r.itemID)
+    r.favText:SetText(on and "★" or "☆")
+    r.favText:SetTextColor(T.rgb(on and C.gold or C.muted))
 end
 
 local function GetRow(i)
@@ -1645,6 +1648,27 @@ local function GetRow(i)
     r.title:SetPoint("TOPLEFT", ROW_ICON_W, -2)
     r.title:SetWidth(140)
     r.title:SetWordWrap(false)
+
+    -- 收藏星标: 和商品名称同一行, 紧贴名称左侧, 实心 = 已收藏
+    r.fav = CreateFrame("Button", nil, r)
+    r.fav:SetSize(14, 14)
+    r.fav:SetPoint("RIGHT", r.title, "LEFT", -2, 0)
+    r.favText = T.Text(r.fav, 11, C.muted)
+    r.favText:SetPoint("CENTER")
+    r.favText:SetText("☆")
+    r.fav:SetScript("OnClick", function()
+        if r.itemID and ns.Merchant and ns.Merchant.ToggleFav then
+            ns.Merchant.ToggleFav(r.itemID)
+            PaintFavRow(r)
+        end
+    end)
+    r.fav:SetScript("OnEnter", function(s)
+        GameTooltip:SetOwner(s, "ANCHOR_CURSOR")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("收藏 / 取消收藏", 1, 0.82, 0.35)
+        GameTooltip:Show()
+    end)
+    r.fav:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     r.prodPrice = T.Text(r, F_PROD, C.muted)
     r.prodPrice:SetPoint("TOPLEFT", r.title, "BOTTOMLEFT", 0, 0)
@@ -1734,12 +1758,7 @@ local function GetRow(i)
         ns.UI.ShowRowTooltip(s, r)
     end)
     r:SetScript("OnMouseUp", function(_, button)
-        if not r.itemID then return end
-        if button == "RightButton" then
-            if ns.Merchant and ns.Merchant.ToggleFav then ns.Merchant.ToggleFav(r.itemID) end
-            return
-        end
-        if button ~= "LeftButton" then return end
+        if button ~= "LeftButton" or not r.itemID then return end
         ns.UI.SearchInAH(r.itemID,
             r.rec and r.rec.name or PlainText(r.title and r.title:GetText()))
     end)
@@ -2048,6 +2067,7 @@ RenderList = function(keepScroll)
             y = y + r.blockH
 
             RelayoutMats(r, w)
+            PaintFavRow(r)
         elseif r then
             r:Hide()
         end
