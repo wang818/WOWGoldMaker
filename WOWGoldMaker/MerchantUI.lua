@@ -1120,6 +1120,31 @@ local function NewItemRow()
         s.txt:SetTextColor(T.rgb(C.muted))
     end)
 
+    -- 收藏页: 有配方的制作产物 → 「买材料」
+    r.matBtn = CreateFrame("Button", nil, r)
+    r.matBtn:SetSize(36, 16)
+    r.matBtn:SetPoint("RIGHT", r.sellBtn, "LEFT", -4, 0)
+    r.matBtn.bg = r.matBtn:CreateTexture(nil, "BACKGROUND")
+    r.matBtn.bg:SetAllPoints(true)
+    r.matBtn.bg:SetColorTexture(1, 1, 1, 0.10)
+    r.matBtn.txt = Font(r.matBtn, 9, C.muted)
+    r.matBtn.txt:SetPoint("CENTER")
+    r.matBtn.txt:SetText("买材料")
+    r.matBtn:SetScript("OnClick", function()
+        local e = r.entry
+        if e and e.rec and e.rec.recipe and ns.UI and ns.UI.BuyMats then
+            ns.UI.BuyMats(e.rec.recipe)
+        end
+    end)
+    r.matBtn:SetScript("OnEnter", function(s)
+        s.bg:SetColorTexture(1, 1, 1, 0.18)
+        s.txt:SetTextColor(T.rgb(C.text))
+    end)
+    r.matBtn:SetScript("OnLeave", function(s)
+        s.bg:SetColorTexture(1, 1, 1, 0.10)
+        s.txt:SetTextColor(T.rgb(C.muted))
+    end)
+
     ------------------------------------------------------------------ 自动购买页的行内编辑器
     -- 自动页行高 AUTO_H = 两行:
     --   第一行 (y=+8): 名字 + [价格][结果][累计买到][扫 N]
@@ -1383,6 +1408,20 @@ local function NewNpcRow()
     r:SetScript("OnEnter", function(s)
         s.bg:SetColorTexture(1, 1, 1, 0.05)
         if not s.entry then return end
+        -- 收藏页配方材料子行: 显示材料名和拍卖行单价
+        if s.entry.mat then
+            local m = s.entry.mat
+            TooltipAtCursor(s)
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine(m.name or ("#" .. tostring(m.id)), 1, 0.82, 0.35)
+            local p = ns.Auction and ns.Auction.Price(m.id)
+            if p and p.unit then
+                GameTooltip:AddLine("拍卖行 " .. MoneyPlain(p.unit), 0.82, 0.84, 0.88)
+            end
+            GameTooltip:AddLine("|cff8a929e左键在拍卖行搜索这个材料|r", 0.55, 0.58, 0.62)
+            GameTooltip:Show()
+            return
+        end
         local npc = s.entry.npc
         local zone = M.ZoneName(npc.zone)
         TooltipAtCursor(s)
@@ -1400,6 +1439,14 @@ local function NewNpcRow()
     end)
     r:SetScript("OnClick", function(s, button)
         if button ~= "LeftButton" or not s.entry then return end
+        -- 收藏页配方材料子行: 点名字在拍卖行搜索该材料
+        if s.entry.mat then
+            local m = s.entry.mat
+            if m and m.id and ns.UI and ns.UI.SearchInAH then
+                ns.UI.SearchInAH(m.id, m.name)
+            end
+            return
+        end
         local npc = s.entry.npc
         local zone = M.ZoneName(npc.zone) or "未知区域"
         local x, y = (npc.coord or ""):match("^([%d%.]+),([%d%.]+)$")
@@ -1566,6 +1613,7 @@ local function PaintItem(r, e, y, cw)
         if r.priceBtn then r.priceBtn:Hide() end
         if r.quoteBtn then r.quoteBtn:Hide() end
         if r.sellBtn then r.sellBtn:Hide() end
+        if r.matBtn then r.matBtn:Hide() end
         if r.ahPrice then r.ahPrice:Hide() end
         if r.profitText then r.profitText:Hide() end
         if r.delBtn then r.delBtn:Show() end
@@ -1628,9 +1676,11 @@ local function PaintItem(r, e, y, cw)
             local bagN = (ns.BagUI and ns.BagUI.CountOf and ns.BagUI.CountOf(rec.id)) or 0
             r.cnt:SetText("包×" .. bagN)
             if r.sellBtn then r.sellBtn:SetShown(bagN > 0) end
+            if r.matBtn then r.matBtn:SetShown(rec.recipe ~= nil) end
         else
             r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
             if r.sellBtn then r.sellBtn:Hide() end
+            if r.matBtn then r.matBtn:Hide() end
         end
         local price = PriceOf(rec)
         if price then
@@ -1658,10 +1708,11 @@ local function PaintItem(r, e, y, cw)
 
     -- 45 = 星标 14 + 展开符 + 图标 + 间隙。
     -- 自动页第一行的结论列占 204px (价格/结果/累计), 其余给名字; 第二行的编辑控件不影响名字宽度
-    local extra = (page == "fav") and 40 or 0
+    local extra = (page == "fav") and 80 or 0
     local titleW = isAuto and (cw - 45 - 204)
         or (cw - 45 - PRICE_W * 2 - CNT_W - 22 - 44 - extra)
-    if titleW < 80 then titleW = 80 end
+    local minTitle = (page == "fav") and 50 or 80
+    if titleW < minTitle then titleW = minTitle end
     r.title:SetWidth(titleW)
 end
 

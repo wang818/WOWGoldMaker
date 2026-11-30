@@ -3512,6 +3512,147 @@ function ns.UI.BuyItem(itemID, name)
     end, true)
 end
 
+--------------------------------------------------------------------------- 买材料
+
+local matsDialog, matsQty, matsHint, matsRecipe
+
+local function BuildMatsDialog()
+    if matsDialog then return matsDialog end
+
+    local f = T.Glass(UIParent, 360, 210, "panel")
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    f:SetFrameStrata("DIALOG")
+    f:SetFrameLevel(240)
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(s) s:StartMoving() end)
+    f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
+
+    local title = T.Text(f, 11, C.gold)
+    title:SetPoint("TOPLEFT", 12, -10)
+    title:SetText("买材料")
+
+    local close = T.CloseButton(f, function() f:Hide() end)
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+
+    local q = T.Text(f, 9, C.faint)
+    q:SetPoint("TOPLEFT", 12, -40)
+    q:SetText("制作数量")
+
+    matsQty = CreateFrame("EditBox", nil, f)
+    matsQty:SetSize(60, 16)
+    matsQty:SetPoint("LEFT", q, "RIGHT", 8, 0)
+    matsQty:SetFont(T.FontFile(), 10, "")
+    matsQty:SetTextColor(T.rgb(C.text))
+    matsQty:SetAutoFocus(false)
+    matsQty:SetNumeric(true)
+    matsQty:SetMaxLetters(6)
+    matsQty:SetTextInsets(1, 1, 0, 0)
+
+    matsHint = T.Text(f, 8, C.faint)
+    matsHint:SetPoint("TOPLEFT", q, "BOTTOMLEFT", 0, -8)
+    matsHint:SetWidth(330)
+    matsHint:SetWordWrap(true)
+
+    local buy = MakeMiniButton(f, 60, 20, "购买")
+    buy:SetPoint("BOTTOMRIGHT", -12, 10)
+    buy:SetScript("OnClick", function()
+        local rec = matsRecipe
+        if not rec then return end
+        local n = tonumber(matsQty:GetText() or "")
+        if not n or n < 1 then
+            matsHint:SetText("|cffff9955制作数量要大于 0|r")
+            return
+        end
+        ns.UI.BuyRecipeMats(rec, n)
+        f:Hide()
+    end)
+
+    local cancel = MakeMiniButton(f, 50, 18, "取消")
+    cancel:SetPoint("RIGHT", buy, "LEFT", -6, 1)
+    cancel:SetScript("OnClick", function() f:Hide() end)
+
+    f:Hide()
+    matsDialog = f
+    return f
+end
+
+function ns.UI.BuyMats(recipe)
+    if not (recipe and recipe.mats and #recipe.mats > 0) then
+        ns.UI.Notify("这个商品没有配方材料", 3)
+        return
+    end
+    local f = BuildMatsDialog()
+    if not f then return end
+    matsRecipe = recipe
+    matsQty:SetText("1")
+    local lines = {}
+    for _, m in ipairs(recipe.mats) do
+        lines[#lines + 1] = format("%s ×%d", m.name or ("#" .. m.id), m.count or 1)
+    end
+    matsHint:SetText(table.concat(lines, "  "))
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    f:Show()
+end
+
+-- 按配方材料 × 数量逐个买: 等上一单结束再提交下一单; 没有价就跳过
+function ns.UI.BuyRecipeMats(recipe, madeQty)
+    local AB = ns.AutoBuy
+    local AH = ns.Auction
+    if not (AB and AB.Buy and AB.Pending) then
+        ns.UI.Notify("自动购买模块未加载", 3)
+        return
+    end
+    if AH and AH.CanQuery then
+        local ok, why = AH.CanQuery()
+        if not ok then
+            ns.UI.Notify(why .. " —— 先打开拍卖行", 4)
+            return
+        end
+    end
+
+    local list = {}
+    for _, m in ipairs(recipe.mats or {}) do
+        local p = AH and AH.Price and AH.Price(m.id)
+        list[#list + 1] = {
+            id = m.id,
+            need = (m.count or 1) * madeQty,
+            unit = p and p.unit,
+            name = m.name,
+        }
+    end
+
+    local i = 0
+    local function step()
+        if AB.Pending() then
+            C_Timer.After(0.5, step)
+            return
+        end
+        i = i + 1
+        local it = list[i]
+        if not it then
+            ns.Print("|cffe8c25a[买材料]|r 全部材料已提交")
+            return
+        end
+        if not it.unit then
+            ns.Print(format("|cffff9955[买材料]|r %s 没有拍卖行价格, 跳过 (先查价)",
+                it.name or ("#" .. tostring(it.id))))
+            C_Timer.After(0.2, step)
+            return
+        end
+        local ok, why = AB.Buy(it.id, it.need, it.unit, it.name)
+        if not ok then
+            ns.Print(format("|cffff9955[买材料]|r %s: %s",
+                it.name or ("#" .. tostring(it.id)), tostring(why)))
+        end
+        C_Timer.After(0.6, step)
+    end
+    step()
+end
+
 --------------------------------------------------------------------------- 自动购买设置 (已并入列表页)
 
 -- 赚金: 逐条查价, 每查完一行立即判断 (赚钱留下, 不赚钱隐藏), 保持原顺序不排序。
