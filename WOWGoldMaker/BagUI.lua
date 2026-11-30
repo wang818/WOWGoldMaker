@@ -215,6 +215,7 @@ local function Build()
     if frame then return frame end
 
     local f = T.Glass(UIParent, BASE_W, BASE_H, "panel")
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     f:SetFrameStrata("DIALOG")
     f:SetFrameLevel(210)
     f:SetToplevel(true)
