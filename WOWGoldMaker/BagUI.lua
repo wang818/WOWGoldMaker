@@ -271,6 +271,244 @@ end
 
 --------------------------------------------------------------------------- 对外
 
+-- 背包里某件物品的总数量 (收藏页显示用)
+function M.CountOf(id)
+    if not id then return 0 end
+    local n = 0
+    for _, it in ipairs(BagItems()) do
+        if it.id == id then n = n + (it.count or 1) end
+    end
+    return n
+end
+
+local function FindItem(id)
+    for _, it in ipairs(BagItems()) do
+        if it.id == id then return it end
+    end
+    return nil
+end
+
+-- 返回值是 needsConfirmation, 不是成功/失败。
+-- 注意: 不能在这里调 AuctionHouseFrame:*CachePendingPost —— 那是受保护的暴雪
+-- UI 函数, 插件代码里调用会让整块拍卖行界面变 tainted (提示「插件导致界面行为失效」)。
+-- 只调一次上架接口, 需要确认时交给客户端原生流程。
+local function PostWithConfirm(api, name, loc, args)
+    local fn = api[name]
+    local ok, res = pcall(fn, false, loc, unpack(args))
+    if not ok then
+        ok, res = pcall(fn, loc, unpack(args))   -- 退回正式服签名
+    end
+    if not ok then return false, res end
+    return true, res
+end
+
+local function PostCommodity(bag, slot, qty, price)
+    local api = _G.C_AuctionHouse
+    if not (api and type(api.PostCommodity) == "function") then
+        return false, "客户端没有上架接口"
+    end
+    if not (_G.ItemLocation and type(_G.ItemLocation.CreateFromBagAndSlot) == "function") then
+        return false, "客户端没有 ItemLocation"
+    end
+    local ok, loc = pcall(_G.ItemLocation.CreateFromBagAndSlot, bag, slot)
+    if not (ok and loc) then return false, "取不到背包位置" end
+    local okPost, res = PostWithConfirm(api, "PostCommodity", loc, { 2, qty, price })
+    if not okPost then return false, tostring(res) end
+    return true
+end
+
+-- 单件拍卖 (装备/背包这类不可堆叠物品)
+local function PostItem(bag, slot, qty, price)
+    local api = _G.C_AuctionHouse
+    if not (api and type(api.PostItem) == "function") then
+        return false, "客户端没有单件上架接口"
+    end
+    if not (_G.ItemLocation and type(_G.ItemLocation.CreateFromBagAndSlot) == "function") then
+        return false, "客户端没有 ItemLocation"
+    end
+    local ok, loc = pcall(_G.ItemLocation.CreateFromBagAndSlot, bag, slot)
+    if not (ok and loc) then return false, "取不到背包位置" end
+    -- 单件挂拍: 起拍 = 单价, 买断 = 单价 × 数量
+    local okPost, res = PostWithConfirm(api, "PostItem", loc, { 2, qty, price, price * qty })
+    if not okPost then return false, tostring(res) end
+    return true
+end
+
+-- 可堆叠材料走 PostCommodity (单价), 装备/单件走 PostItem
+local function PostAny(it, qty, price)
+    local maxStack = 1
+    if type(GetItemInfo) == "function" then
+        local _, _, _, _, _, _, _, ms = GetItemInfo(it.id)
+        maxStack = tonumber(ms) or 1
+    end
+    if maxStack > 1 then
+        return PostCommodity(it.bag, it.slot, qty, price)
+    end
+    return PostItem(it.bag, it.slot, qty, price)
+end
+
+--------------------------------------------------------------------------- 上架弹窗
+
+local sellFrame, sellQty, sellPrice, sellHint, sellRec
+
+local function BuildSell()
+    if sellFrame then return sellFrame end
+
+    local f = T.Glass(UIParent, 320, 120, "panel")
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    f:SetFrameStrata("DIALOG")
+    f:SetFrameLevel(230)
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(s) s:StartMoving() end)
+    f:SetScript("OnDragStop", function(s) s:StopMovingOrSizing() end)
+
+    local title = T.Text(f, 11, C.gold)
+    title:SetPoint("TOPLEFT", 12, -10)
+    title:SetText("上架")
+
+    local close = T.CloseButton(f, function() f:Hide() end)
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
+
+    local q = T.Text(f, 9, C.faint)
+    q:SetPoint("TOPLEFT", 12, -40)
+    q:SetText("数量")
+
+    sellQty = CreateFrame("EditBox", nil, f)
+    sellQty:SetSize(60, 16)
+    sellQty:SetPoint("LEFT", q, "RIGHT", 8, 0)
+    sellQty:SetFont(T.FontFile(), 10, "")
+    sellQty:SetTextColor(T.rgb(C.text))
+    sellQty:SetAutoFocus(false)
+    sellQty:SetNumeric(true)
+    sellQty:SetMaxLetters(6)
+    sellQty:SetTextInsets(1, 1, 0, 0)
+
+    local p = T.Text(f, 9, C.faint)
+    p:SetPoint("LEFT", sellQty, "RIGHT", 12, 0)
+    p:SetText("单价")
+
+    sellPrice = CreateFrame("EditBox", nil, f)
+    sellPrice:SetSize(90, 16)
+    sellPrice:SetPoint("LEFT", p, "RIGHT", 8, 0)
+    sellPrice:SetFont(T.FontFile(), 10, "")
+    sellPrice:SetTextColor(T.rgb(C.gold))
+    sellPrice:SetAutoFocus(false)
+    sellPrice:SetNumeric(true)
+    sellPrice:SetMaxLetters(9)
+    sellPrice:SetTextInsets(1, 1, 0, 0)
+
+    local unit = T.Text(f, 8, C.faint)
+    unit:SetPoint("LEFT", sellPrice, "RIGHT", 4, 0)
+    unit:SetText("铜/个")
+
+    sellHint = T.Text(f, 8, C.faint)
+    sellHint:SetPoint("TOPLEFT", q, "BOTTOMLEFT", 0, -10)
+    sellHint:SetWidth(290)
+    sellHint:SetWordWrap(false)
+    sellHint:SetText("价格默认拍卖行最低价")
+
+    local post = MakeMiniButton(f, 60, 20, "上架")
+    post:SetPoint("BOTTOMRIGHT", -12, 10)
+    post:SetScript("OnClick", function()
+        local it = sellRec
+        if not it then return end
+        if not (_G.AuctionHouseFrame and _G.AuctionHouseFrame:IsShown()) then
+            sellHint:SetText("|cffff9955请先打开拍卖行|r")
+            return
+        end
+        local qty = tonumber(sellQty:GetText() or "")
+        local price = tonumber(sellPrice:GetText() or "")
+        if not qty or qty < 1 or not price or price < 1 then
+            sellHint:SetText("|cffff9955数量和单价要大于 0|r")
+            return
+        end
+        local before = (FindItem(it.id) and FindItem(it.id).count) or 0
+        local ok, why = PostAny(it, qty, price)
+        if not ok then
+            sellHint:SetText("|cffff9955上架失败: " .. tostring(why) .. "|r")
+            return
+        end
+        local name = (type(GetItemInfo) == "function" and GetItemInfo(it.id))
+            or ("#" .. tostring(it.id))
+        local money = (ns.Auction and ns.Auction.MoneyEx and ns.Auction.MoneyEx(price))
+            or tostring(price)
+        ns.Print(format("|cffe8c25a[上架]|r 已提交 %s ×%d · 单价 %s, 正在核对…", name, qty, money))
+        f:Hide()
+        -- 接口调用成功不代表客户端真的接了单: 1.5 秒后看背包有没有减少
+        C_Timer.After(1.5, function()
+            local after = (FindItem(it.id) and FindItem(it.id).count) or 0
+            if after >= before then
+                ns.Print("|cffff9955[上架]|r 拍卖行没有实际接下这单 (客户端可能拒绝插件直接上架)")
+                ns.Print("|cffe8c25a请在拍卖行里手动上架, 已帮你搜索该物品|r")
+                if ns.UI and ns.UI.SearchInAH then ns.UI.SearchInAH(it.id, name) end
+            else
+                ns.Print(format("|cff4dc87a[上架]|r 成功, 背包减少 %d 个", before - after))
+            end
+        end)
+    end)
+
+    local cancel = MakeMiniButton(f, 50, 18, "取消")
+    cancel:SetPoint("RIGHT", post, "LEFT", -6, 1)
+    cancel:SetScript("OnClick", function() f:Hide() end)
+
+    f:Hide()
+    sellFrame = f
+    return f
+end
+
+-- 收藏页「上架」: 输入数量, 按拍卖行最低价直接挂出
+-- 收藏页「上架」: 直接打开拍卖行出售页, 把物品放进出售框 (不再弹数量框)
+function M.OpenSell(id)
+    local it = FindItem(id)
+    if not it then
+        ns.Print("|cffff9955背包里没有这个物品|r")
+        return
+    end
+
+    local AHF = _G.AuctionHouseFrame
+    if not AHF then
+        ns.Print("|cffff9955拍卖行界面不可用|r")
+        return
+    end
+    if not AHF:IsShown() then
+        pcall(function() AHF:Show() end)
+    end
+
+    local loc = _G.ItemLocation and _G.ItemLocation:CreateFromBagAndSlot(it.bag, it.slot)
+    if not loc then
+        ns.Print("|cffff9955取不到背包位置|r")
+        return
+    end
+
+    -- 先把拍卖行切到「出售」页, 否则物品进了出售框但页面还停在浏览页
+    local sellTab = _G.AuctionHouseFrameSellTab
+    if sellTab and type(sellTab.Click) == "function" then
+        pcall(sellTab.Click, sellTab)
+    else
+        local atab = _G.AuctionatorTabs_Selling
+        if atab and type(atab.Click) == "function" then
+            pcall(atab.Click, atab)
+        end
+    end
+
+    local sell = AHF.ItemSellFrame
+    if not (sell and type(sell.SetItem) == "function") then
+        ns.Print("|cffff9955客户端没有出售框接口, 请右键背包物品手动放入|r")
+        return
+    end
+
+    local ok = pcall(sell.SetItem, sell, loc)
+    if ok then
+        ns.Print("|cffe8c25a[上架]|r 已把物品放进拍卖行出售框, 填好价格后点「创建拍卖」")
+    else
+        ns.Print("|cffff9955自动放入失败, 请右键背包物品手动放入出售框|r")
+    end
+end
+
 function M.Show()
     local ok, f = pcall(Build)
     if not ok then

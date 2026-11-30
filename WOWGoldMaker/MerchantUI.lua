@@ -1095,6 +1095,31 @@ local function NewItemRow()
     end)
     r.quoteBtn:SetScript("OnClick", function() QuoteRow(r) end)
 
+    -- 收藏页: 背包数量后面的「上架」按钮
+    r.sellBtn = CreateFrame("Button", nil, r)
+    r.sellBtn:SetSize(40, 16)
+    r.sellBtn:SetPoint("RIGHT", r.cnt, "LEFT", -4, 0)
+    r.sellBtn.bg = r.sellBtn:CreateTexture(nil, "BACKGROUND")
+    r.sellBtn.bg:SetAllPoints(true)
+    r.sellBtn.bg:SetColorTexture(1, 1, 1, 0.10)
+    r.sellBtn.txt = Font(r.sellBtn, 9, C.muted)
+    r.sellBtn.txt:SetPoint("CENTER")
+    r.sellBtn.txt:SetText("上架")
+    r.sellBtn:SetScript("OnClick", function()
+        local e = r.entry
+        if e and e.rec and ns.BagUI and ns.BagUI.OpenSell then
+            ns.BagUI.OpenSell(e.rec.id)
+        end
+    end)
+    r.sellBtn:SetScript("OnEnter", function(s)
+        s.bg:SetColorTexture(1, 1, 1, 0.18)
+        s.txt:SetTextColor(T.rgb(C.text))
+    end)
+    r.sellBtn:SetScript("OnLeave", function(s)
+        s.bg:SetColorTexture(1, 1, 1, 0.10)
+        s.txt:SetTextColor(T.rgb(C.muted))
+    end)
+
     ------------------------------------------------------------------ 自动购买页的行内编辑器
     -- 自动页行高 AUTO_H = 两行:
     --   第一行 (y=+8): 名字 + [价格][结果][累计买到][扫 N]
@@ -1540,6 +1565,7 @@ local function PaintItem(r, e, y, cw)
         r.price:Hide()
         if r.priceBtn then r.priceBtn:Hide() end
         if r.quoteBtn then r.quoteBtn:Hide() end
+        if r.sellBtn then r.sellBtn:Hide() end
         if r.ahPrice then r.ahPrice:Hide() end
         if r.profitText then r.profitText:Hide() end
         if r.delBtn then r.delBtn:Show() end
@@ -1582,6 +1608,7 @@ local function PaintItem(r, e, y, cw)
         r.price:Show()
         if r.priceBtn then r.priceBtn:Show() end
         if r.quoteBtn then r.quoteBtn:Show() end
+        if r.sellBtn then r.sellBtn:SetShown(page == "fav") end
         if r.quoteBtn then
             if sellBusyItem == rec.id then
                 r.quoteBtn:Disable()
@@ -1597,7 +1624,13 @@ local function PaintItem(r, e, y, cw)
         r.price:SetPoint("RIGHT", r, "RIGHT", -150, 0)
         r.cnt:ClearAllPoints()
         r.cnt:SetPoint("RIGHT", r.price, "LEFT", -6, 0)
-        r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
+        if page == "fav" then
+            -- 收藏页: 显示这一行物品在背包里的总数
+            local bagN = (ns.BagUI and ns.BagUI.CountOf and ns.BagUI.CountOf(rec.id)) or 0
+            r.cnt:SetText("包×" .. bagN)
+        else
+            r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
+        end
         local price = PriceOf(rec)
         if price then
             r.price:SetTextColor(T.rgb(C.gold))
@@ -1624,7 +1657,9 @@ local function PaintItem(r, e, y, cw)
 
     -- 45 = 星标 14 + 展开符 + 图标 + 间隙。
     -- 自动页第一行的结论列占 204px (价格/结果/累计), 其余给名字; 第二行的编辑控件不影响名字宽度
-    local titleW = isAuto and (cw - 45 - 204) or (cw - 45 - PRICE_W * 2 - CNT_W - 22 - 44)
+    local extra = (page == "fav") and 40 or 0
+    local titleW = isAuto and (cw - 45 - 204)
+        or (cw - 45 - PRICE_W * 2 - CNT_W - 22 - 44 - extra)
     if titleW < 80 then titleW = 80 end
     r.title:SetWidth(titleW)
 end
