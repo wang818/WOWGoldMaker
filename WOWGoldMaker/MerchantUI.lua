@@ -1608,7 +1608,6 @@ local function PaintItem(r, e, y, cw)
         r.price:Show()
         if r.priceBtn then r.priceBtn:Show() end
         if r.quoteBtn then r.quoteBtn:Show() end
-        if r.sellBtn then r.sellBtn:SetShown(page == "fav") end
         if r.quoteBtn then
             if sellBusyItem == rec.id then
                 r.quoteBtn:Disable()
@@ -1625,11 +1624,13 @@ local function PaintItem(r, e, y, cw)
         r.cnt:ClearAllPoints()
         r.cnt:SetPoint("RIGHT", r.price, "LEFT", -6, 0)
         if page == "fav" then
-            -- 收藏页: 显示这一行物品在背包里的总数
+            -- 收藏页: 显示这一行物品在背包里的总数; 数量为 0 时不给「上架」按钮
             local bagN = (ns.BagUI and ns.BagUI.CountOf and ns.BagUI.CountOf(rec.id)) or 0
             r.cnt:SetText("包×" .. bagN)
+            if r.sellBtn then r.sellBtn:SetShown(bagN > 0) end
         else
             r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
+            if r.sellBtn then r.sellBtn:Hide() end
         end
         local price = PriceOf(rec)
         if price then

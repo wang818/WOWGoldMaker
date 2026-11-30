@@ -462,6 +462,72 @@ end
 
 -- 收藏页「上架」: 输入数量, 按拍卖行最低价直接挂出
 -- 收藏页「上架」: 直接打开拍卖行出售页, 把物品放进出售框 (不再弹数量框)
+-- 直接触发 Auctionator 的「右键选中背包物品」流程 (切出售页 + 搜价 + 右侧列表 + 价格填充)。
+-- Auctionator 的 SelectOwnItem 就是走这条链路: AuctionatorTabs_Selling:Click() → BagCacheFrame
+-- → ToPostingItem → EventBus:Fire(BagItemClicked)。
+local AUCTIONATOR_SOURCE = function() end
+
+local function TriggerAuctionator(loc)
+    local A = _G.Auctionator
+    local cache = _G.AuctionatorBagCacheFrame
+    if not (A and A.EventBus and A.Selling and A.Selling.Events and cache) then
+        return false
+    end
+
+    -- 和 Auctionator SelectOwnItem 一致: 先确认这个物品能上架
+    local api = _G.C_AuctionHouse
+    if not (api and api.IsSellItemValid and api.IsSellItemValid(loc)) then
+        return false
+    end
+
+    local C_Item = _G.C_Item
+    local itemLink = C_Item and C_Item.GetItemLink and C_Item.GetItemLink(loc)
+    if not itemLink then return false end
+
+    -- 先清空两个出售框 (Auctionator 的做法, 否则它的面板会带着旧物品)
+    local AHF = _G.AuctionHouseFrame
+    if AHF then
+        if AHF.ItemSellFrame and AHF.ItemSellFrame.SetItem then
+            pcall(AHF.ItemSellFrame.SetItem, AHF.ItemSellFrame, nil, nil, false)
+        end
+        if AHF.CommoditiesSellFrame and AHF.CommoditiesSellFrame.SetItem then
+            pcall(AHF.CommoditiesSellFrame.SetItem, AHF.CommoditiesSellFrame, nil, nil, false)
+        end
+    end
+
+    local atab = _G.AuctionatorTabs_Selling
+    if atab and type(atab.Click) == "function" then
+        pcall(atab.Click, atab)
+    end
+
+    -- EventBus:Fire 要求 source 先注册, 否则直接 error
+    if A.EventBus.RegisterSource then
+        pcall(A.EventBus.RegisterSource, A.EventBus, AUCTIONATOR_SOURCE, "WGM")
+    end
+
+    local ok = pcall(function()
+        cache:CacheLinkInfo(itemLink, function()
+            local bagCache = _G.AuctionatorBagCacheFrame
+            local base = bagCache and bagCache.GetByLinkInstant and bagCache:GetByLinkInstant(itemLink, true)
+            local utils = A.Groups and A.Groups.Utilities
+            local info = utils and utils.ToPostingItem and utils.ToPostingItem(base)
+            if not info then return end
+            info.itemLink = itemLink
+            info.location = loc
+            info.count = (_G.C_AuctionHouse and _G.C_AuctionHouse.GetAvailablePostCount
+                and _G.C_AuctionHouse.GetAvailablePostCount(loc)) or 1
+            if A.EventBus.Fire then
+                local okFire, err = pcall(A.EventBus.Fire, A.EventBus, AUCTIONATOR_SOURCE,
+                    A.Selling.Events.BagItemClicked, info)
+                if not okFire then
+                    ns.Print("|cffff9955[上架] Auctionator 事件发送失败:|r " .. tostring(err))
+                end
+            end
+        end)
+    end)
+    return ok
+end
+
 function M.OpenSell(id)
     local it = FindItem(id)
     if not it then
@@ -478,34 +544,46 @@ function M.OpenSell(id)
         pcall(function() AHF:Show() end)
     end
 
+    -- 先切到出售页 (Auctionator 的出售页优先, 没有再回退原生「出售」页签)
+    local atab = _G.AuctionatorTabs_Selling
+    if atab and type(atab.Click) == "function" then
+        pcall(atab.Click, atab)
+    else
+        local sellTab = _G.AuctionHouseFrameSellTab
+        if sellTab and type(sellTab.Click) == "function" then
+            pcall(sellTab.Click, sellTab)
+        end
+    end
+
     local loc = _G.ItemLocation and _G.ItemLocation:CreateFromBagAndSlot(it.bag, it.slot)
     if not loc then
         ns.Print("|cffff9955取不到背包位置|r")
         return
     end
 
-    -- 先把拍卖行切到「出售」页, 否则物品进了出售框但页面还停在浏览页
-    local sellTab = _G.AuctionHouseFrameSellTab
-    if sellTab and type(sellTab.Click) == "function" then
-        pcall(sellTab.Click, sellTab)
-    else
-        local atab = _G.AuctionatorTabs_Selling
-        if atab and type(atab.Click) == "function" then
-            pcall(atab.Click, atab)
-        end
-    end
-
-    local sell = AHF.ItemSellFrame
-    if not (sell and type(sell.SetItem) == "function") then
-        ns.Print("|cffff9955客户端没有出售框接口, 请右键背包物品手动放入|r")
+    -- 完全按 Auctionator 的 SelectOwnItem 流程: 清空出售框 → 切页 → BagItemClicked。
+    -- 它的出售面板会自己设置物品/数量, 并搜索价格、填右侧列表。
+    if TriggerAuctionator(loc) then
+        ns.Print("|cffe8c25a[上架]|r 已触发 Auctionator 出售流程, 正在设置物品并搜索价格…")
         return
     end
 
-    local ok = pcall(sell.SetItem, sell, loc)
-    if ok then
-        ns.Print("|cffe8c25a[上架]|r 已把物品放进拍卖行出售框, 填好价格后点「创建拍卖」")
+    -- 回退: 直接放进出售框
+    local maxStack = 1
+    if type(GetItemInfo) == "function" then
+        local _, _, _, _, _, _, _, ms = GetItemInfo(it.id)
+        maxStack = tonumber(ms) or 1
+    end
+    local sellFrame = (maxStack > 1) and AHF.CommoditiesSellFrame or AHF.ItemSellFrame
+    if not (sellFrame and type(sellFrame.SetItem) == "function") then
+        ns.Print("|cffff9955客户端没有出售框接口|r")
+        return
+    end
+    local okSet = pcall(sellFrame.SetItem, sellFrame, loc)
+    if okSet then
+        ns.Print("|cffe8c25a[上架]|r 已把物品放进出售框, 请填写价格后点「创建拍卖」")
     else
-        ns.Print("|cffff9955自动放入失败, 请右键背包物品手动放入出售框|r")
+        ns.Print("|cffff9955放入出售框失败|r")
     end
 end
 
