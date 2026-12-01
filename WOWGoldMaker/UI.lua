@@ -4028,15 +4028,31 @@ function ns.UI.Build()
 
     ns.UI.ApplyPosition()
 
-    -- 分辨率 / UI 缩放变化后重算面板尺寸
+    -- 分辨率 / UI 缩放变化后重算面板尺寸; 物品名回包后刷新列表, 免得一直显示「物品#ID」
     local watcher = CreateFrame("Frame")
+    local namePending = false
     local okReg = pcall(function()
         watcher:RegisterEvent("UI_SCALE_CHANGED")
         watcher:RegisterEvent("DISPLAY_SIZE_CHANGED")
     end)
+    pcall(function()
+        watcher:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    end)
     if okReg then
-        watcher:SetScript("OnEvent", function()
-            pcall(ns.UI.ApplyResponsiveSize)
+        watcher:SetScript("OnEvent", function(_, event)
+            if event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
+                pcall(ns.UI.ApplyResponsiveSize)
+                return
+            end
+            if event ~= "GET_ITEM_INFO_RECEIVED" then return end
+            if namePending then return end
+            if not (ns.Prof and ns.Prof.AnyNameMissing and ns.Prof.AnyNameMissing()) then return end
+            namePending = true
+            C_Timer.After(0.3, function()
+                namePending = false
+                -- 名字陆续回包: 重画一次 (保留滚动位置), 让真实名称和材料名顶上来
+                if RenderList then RenderList(true) end
+            end)
         end)
     end
 
