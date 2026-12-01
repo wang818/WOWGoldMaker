@@ -124,11 +124,20 @@ local function AH()
     return _G.C_AuctionHouse
 end
 
+-- 拍卖行窗口是否打开: 关着时 GetNumOwnedAuctions 返回 0, 不能当成「没有挂单」
+local function AHShown()
+    local f = _G.AuctionHouseFrame
+    return (f and type(f.IsShown) == "function" and f:IsShown()) and true or false
+end
+
+-- 最近一次拍卖行打开时读到的在售列表: 窗口关着时收藏页仍能显示上次的数量
+local lastOwned
+
 local function OwnedAuctions()
     local api = AH()
     if not (api and type(api.GetNumOwnedAuctions) == "function"
         and type(api.GetOwnedAuctionInfo) == "function") then
-        return nil
+        return lastOwned or nil
     end
     local out = {}
     local n = tonumber(api.GetNumOwnedAuctions()) or 0
@@ -143,7 +152,12 @@ local function OwnedAuctions()
             end
         end
     end
-    return out, n
+    -- 只有拍卖行开着 (或确实读到挂单) 才更新缓存
+    if n > 0 or AHShown() then
+        lastOwned = out
+        return out, n
+    end
+    return lastOwned, 0
 end
 
 -- 商品搜索结果按价格档返回 { {unit=单价, qty=数量}, ... } (升序)
@@ -754,6 +768,58 @@ local function Build()
 end
 
 --------------------------------------------------------------------------- 对外
+
+-- 自己在拍卖行的在售: itemID -> { qty = 件数, unit = 我的单价 }
+function M.OwnedInfo()
+    local out = {}
+    for _, a in ipairs(OwnedAuctions() or {}) do
+        local id = a.itemKey and a.itemKey.itemID
+        if not id and a.itemLink then
+            id = tonumber(a.itemLink:match("item:(%d+)"))
+        end
+        if id then
+            local e = out[id]
+            if not e then
+                e = { qty = 0, unit = nil }
+                out[id] = e
+            end
+            local qty = tonumber(a.quantity) or 0
+            e.qty = e.qty + qty
+            -- buyoutAmount 是整叠总价, 排名要拿单价和价格档比较
+            if not e.unit and a.buyoutAmount and a.buyoutAmount > 0 then
+                e.unit = (qty > 0) and (a.buyoutAmount / qty) or a.buyoutAmount
+            end
+        end
+    end
+    return out
+end
+
+-- 我的挂单价在拍卖行价格档里的排名 (1 = 最便宜)
+function M.ItemRank(id, myUnit, cb)
+    if not (id and myUnit and myUnit > 0) then
+        if cb then cb(nil) end
+        return
+    end
+    CommodityTiers(id, function(tiers)
+        local pos, totalTiers = RankOf(tiers, myUnit)
+        if cb then cb(pos, totalTiers) end
+    end)
+end
+
+-- 自己在拍卖行的在售数量: itemID -> 总件数
+function M.OwnedCounts()
+    local out = {}
+    for _, a in ipairs(OwnedAuctions() or {}) do
+        local id = a.itemKey and a.itemKey.itemID
+        if not id and a.itemLink then
+            id = tonumber(a.itemLink:match("item:(%d+)"))
+        end
+        if id then
+            out[id] = (out[id] or 0) + (tonumber(a.quantity) or 0)
+        end
+    end
+    return out
+end
 
 function M.Show()
     local ok, f = pcall(Build)

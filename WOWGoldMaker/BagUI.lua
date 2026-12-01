@@ -565,6 +565,9 @@ function M.OpenSell(id)
     -- 它的出售面板会自己设置物品/数量, 并搜索价格、填右侧列表。
     if TriggerAuctionator(loc) then
         ns.Print("|cffe8c25a[上架]|r 已触发 Auctionator 出售流程, 正在设置物品并搜索价格…")
+        C_Timer.After(0.5, function()
+            if ns.Merchant and ns.Merchant.Refresh then ns.Merchant.Refresh() end
+        end)
         return
     end
 
@@ -582,6 +585,9 @@ function M.OpenSell(id)
     local okSet = pcall(sellFrame.SetItem, sellFrame, loc)
     if okSet then
         ns.Print("|cffe8c25a[上架]|r 已把物品放进出售框, 请填写价格后点「创建拍卖」")
+        C_Timer.After(0.5, function()
+            if ns.Merchant and ns.Merchant.Refresh then ns.Merchant.Refresh() end
+        end)
     else
         ns.Print("|cffff9955放入出售框失败|r")
     end

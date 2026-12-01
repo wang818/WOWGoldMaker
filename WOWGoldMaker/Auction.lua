@@ -244,7 +244,7 @@ local function ReadCommodity(id)
     if not c then return nil, 0 end
     local n = tonumber(CallID(c.GetNumCommoditySearchResults, id)) or 0
 
-    local best, count, other = nil, 0, 0
+    local best, count, other, totalQty = nil, 0, 0, 0
     for i = 1, n do
         local r = CallID(c.GetCommoditySearchResultInfo, id, i)
         if type(r) == "table" then
@@ -252,14 +252,15 @@ local function ReadCommodity(id)
             if rid and id and rid ~= id then
                 other = other + 1          -- 名字相近的别的物品, 不算
             else
+                local qty = tonumber(r.quantity) or tonumber(r.totalQuantity) or 1
+                if qty < 1 then qty = 1 end
+                totalQty = totalQty + qty
                 local unit = tonumber(r.unitPrice) or tonumber(r.minPrice)
                 if not unit then
-                    local total = tonumber(r.buyoutAmount)
+                    local amount = tonumber(r.buyoutAmount)
                         or tonumber(r.buyout)
                         or tonumber(r.price)
-                    local qty = tonumber(r.quantity)
-                        or tonumber(r.totalQuantity) or 1
-                    if total and qty > 0 then unit = total / qty end
+                    if amount and qty > 0 then unit = amount / qty end
                 end
                 if unit and unit > 0 then
                     count = count + 1
@@ -268,7 +269,7 @@ local function ReadCommodity(id)
             end
         end
     end
-    return best, count, other
+    return best, count, other, totalQty
 end
 
 -- 单件拍卖: buyoutAmount 是整叠总价, 除以数量才是单价
@@ -277,7 +278,7 @@ local function ReadItems(key, id)
     if not c then return nil, 0 end
     local n = tonumber(CallID(c.GetNumItemSearchResults, key)) or 0
 
-    local best, count, other = nil, 0, 0
+    local best, count, other, totalQty = nil, 0, 0, 0
     for i = 1, n do
         local r = CallID(c.GetItemSearchResultInfo, key, i)
         if type(r) == "table" then
@@ -287,29 +288,30 @@ local function ReadItems(key, id)
             else
                 local qty = tonumber(r.quantity) or tonumber(r.totalQuantity) or 1
                 if qty < 1 then qty = 1 end
-                local total = tonumber(r.buyoutAmount)
+                totalQty = totalQty + qty
+                local amount = tonumber(r.buyoutAmount)
                     or tonumber(r.bidAmount)
                     or tonumber(r.minBid)
                     or tonumber(r.buyout)
                     or tonumber(r.price)
-                if total and total > 0 then
-                    local unit = total / qty
+                if amount and amount > 0 then
+                    local unit = amount / qty
                     count = count + 1
                     if not best or unit < best then best = unit end
                 end
             end
         end
     end
-    return best, count, other
+    return best, count, other, totalQty
 end
 
 -- 不知道这个物品是可堆叠商品还是单件拍卖, 两种都读一次 (谁有价用谁)
 local function ReadAny(id, key)
-    local best, n, o1 = ReadCommodity(id)
-    if best then return best, n, o1 end
-    local b2, n2, o2 = ReadItems(key, id)
-    if b2 then return b2, n2, o2 end
-    return nil, (n or 0) + (n2 or 0), (o1 or 0) + (o2 or 0)
+    local best, n, o1, t1 = ReadCommodity(id)
+    if best then return best, n, o1, t1 end
+    local b2, n2, o2, t2 = ReadItems(key, id)
+    if b2 then return b2, n2, o2, t2 end
+    return nil, (n or 0) + (n2 or 0), (o1 or 0) + (o2 or 0), (t1 or 0) + (t2 or 0)
 end
 
 --------------------------------------------------------------------------- 计算
@@ -431,11 +433,12 @@ local function Notify(id, entry)
     end
 end
 
-FinishEntry = function(e, unit, n, other)
+FinishEntry = function(e, unit, n, other, total)
     -- unit 为 nil = 搜索成功但一条挂单都没有, 记成「无挂单」而不是留空,
     -- 否则界面上只能显示"缺 N 项", 分不清是没货还是查询出问题
     -- other = 结果里混进来的、名字相近的别的物品条数 (已排除, 不算价)
-    local entry = { unit = unit, n = n or 0, ts = Now() }
+    -- total = 该物品在拍卖行的在售总数量 (收藏页显示用)
+    local entry = { unit = unit, n = n or 0, total = total or 0, ts = Now() }
     if (other or 0) > 0 then entry.other = other end
     if not unit then
         entry.reason = (other or 0) > 0
@@ -511,9 +514,9 @@ StartQuery = function(e)
 
         -- 事件没来但数据已经在本地 (同一物品之前查过、客户端认为"没变化"就不再发事件):
         -- 直接读一次, 别白白重试
-        local best, n, other = ReadAny(e.id, e.key)
+        local best, n, other, total = ReadAny(e.id, e.key)
         if best then
-            FinishEntry(e, best, n, other)
+            FinishEntry(e, best, n, other, total)
             return
         end
 
@@ -577,7 +580,7 @@ ev:SetScript("OnEvent", function(_, event, arg)
     -- 商品和单件是两套结果, 两个事件各来一次。只读来的那一套会出错:
     -- 先到的若是空的那套, 就会把结论锁成「无挂单」, 后面有货的那套来了也不管了。
     -- 所以每次事件都两边读一遍, 而且要等两套都回过话才算数。
-    local best, n, other = ReadAny(e.id, e.key)
+    local best, n, other, total = ReadAny(e.id, e.key)
 
     -- 某个事件名在这版客户端注册不上时, 收到另一个就能定论
     local settled = best ~= nil
@@ -585,7 +588,7 @@ ev:SetScript("OnEvent", function(_, event, arg)
         or (e.gotComm and not Hooks.item)
     if not settled then return end    -- 等另一套回包; 实在不来还有超时兜底
 
-    FinishEntry(e, best, n, other)
+    FinishEntry(e, best, n, other, total)
 end)
 
 --------------------------------------------------------------------------- 对外: 查一个配方

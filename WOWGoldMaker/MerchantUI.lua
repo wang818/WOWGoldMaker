@@ -50,7 +50,7 @@ local ROW_INDENT  = 26   -- 商人子行缩进
 -- 行内列宽 (设计像素): 价格列要放得下「1000金0银0铜」这种四位数金额,
 -- 商人数列只需要塞下「27 家」
 local PRICE_W = 96
-local CNT_W   = 44
+local CNT_W   = 60
 
 local F_TITLE = 13
 local F_ITEM  = 10
@@ -79,6 +79,9 @@ local sellProfitUnit = {}    -- itemID -> 查到的 AH 最低单价 (行上显�
 local sellBusyItem = nil     -- 正在查价的物品 ID (该行背景变黄 + 按钮查价中)
 local PAGE_SIZE = 20         -- 商人货架一次只画 20 条, 滚到底再加载
 local visibleCount = PAGE_SIZE
+local ownedInfo = {}         -- 收藏页: 自己在售 itemID -> { qty, unit }
+local rankCache = {}         -- 收藏页: 在售排名 itemID -> 名次 (只缓存算出来的数字)
+local rankPending = {}       -- 收藏页: 排名查询中 itemID -> true
 local SELL_PROFIT_TTL = 3600 -- 赚金缓存 1 小时
 
 -- 前向声明 (下面几处互相引用)
@@ -1048,6 +1051,12 @@ local function NewItemRow()
 
     r.price = Font(r, F_ITEM, C.gold)
     r.price:SetWidth(PRICE_W)
+    -- 收藏页: 成本下方显示在售排名
+    r.rankText = Font(r, 8, C.faint)
+    r.rankText:SetWidth(PRICE_W)
+    r.rankText:SetJustifyH("RIGHT")
+    r.rankText:SetPoint("RIGHT", r, "RIGHT", -150, -6)
+    r.rankText:SetText("")
     r.price:SetJustifyH("RIGHT")
 
     -- 点价格列切换排序方向 (默认价格正序, 再点倒序)
@@ -1610,6 +1619,7 @@ local function PaintItem(r, e, y, cw)
     if isAuto then
         r.cnt:Hide()
         r.price:Hide()
+        if r.rankText then r.rankText:Hide() end
         if r.priceBtn then r.priceBtn:Hide() end
         if r.quoteBtn then r.quoteBtn:Hide() end
         if r.sellBtn then r.sellBtn:Hide() end
@@ -1654,6 +1664,7 @@ local function PaintItem(r, e, y, cw)
 
         r.cnt:Show()
         r.price:Show()
+        if r.rankText then r.rankText:Show() end
         if r.priceBtn then r.priceBtn:Show() end
         if r.quoteBtn then r.quoteBtn:Show() end
         if r.quoteBtn then
@@ -1668,19 +1679,31 @@ local function PaintItem(r, e, y, cw)
         if r.ahPrice then r.ahPrice:Show() end
         if r.profitText then r.profitText:Show() end
         r.price:ClearAllPoints()
-        r.price:SetPoint("RIGHT", r, "RIGHT", -150, 0)
+        r.price:SetPoint("RIGHT", r, "RIGHT", -150, (page == "fav") and 5 or 0)
         r.cnt:ClearAllPoints()
         r.cnt:SetPoint("RIGHT", r.price, "LEFT", -6, 0)
         if page == "fav" then
-            -- 收藏页: 显示这一行物品在背包里的总数; 数量为 0 时不给「上架」按钮
+            -- 收藏页: 背包数量 (绿) + 自己在售数量 (金)
             local bagN = (ns.BagUI and ns.BagUI.CountOf and ns.BagUI.CountOf(rec.id)) or 0
-            r.cnt:SetText("包×" .. bagN)
+            local own = ownedInfo[rec.id]
+            r.cnt:SetText(format("|cff66cc73包×%d|r |cffe8c25a售%d|r",
+                bagN, own and own.qty or 0))
             if r.sellBtn then r.sellBtn:SetShown(bagN > 0) end
             if r.matBtn then r.matBtn:SetShown(rec.recipe ~= nil) end
         else
             r.cnt:SetText(rec.recipe and "配方" or format("%d 家", #rec.npcs))
             if r.sellBtn then r.sellBtn:Hide() end
             if r.matBtn then r.matBtn:Hide() end
+        end
+        local rk = rankCache[rec.id]
+        if r.rankText then
+            if page == "fav" and type(rk) == "number" then
+                r.rankText:SetText(format("|cff9d9d9d排%d|r", rk))
+            elseif page == "fav" and rankPending[rec.id] then
+                r.rankText:SetText("|cff6f7783排…|r")
+            else
+                r.rankText:SetText("")
+            end
         end
         local price = PriceOf(rec)
         if price then
@@ -1708,10 +1731,10 @@ local function PaintItem(r, e, y, cw)
 
     -- 45 = 星标 14 + 展开符 + 图标 + 间隙。
     -- 自动页第一行的结论列占 204px (价格/结果/累计), 其余给名字; 第二行的编辑控件不影响名字宽度
-    local extra = (page == "fav") and 80 or 0
+    local extra = (page == "fav") and 96 or 0
     local titleW = isAuto and (cw - 45 - 204)
         or (cw - 45 - PRICE_W * 2 - CNT_W - 22 - 44 - extra)
-    local minTitle = (page == "fav") and 50 or 80
+    local minTitle = (page == "fav") and 40 or 80
     if titleW < minTitle then titleW = minTitle end
     r.title:SetWidth(titleW)
 end
@@ -1946,6 +1969,30 @@ ApplyQuery = function(resetScroll)
             if (scroll:GetVerticalScroll() or 0) > m then scroll:SetVerticalScroll(m) end
         end
     end
+    -- 收藏页: 查自己的在售挂单 (数量/单价), 再逐个算价格排名
+    if page == "fav" then
+        ownedInfo = (ns.ListingsUI and ns.ListingsUI.OwnedInfo
+            and ns.ListingsUI.OwnedInfo()) or {}
+        if ns.ListingsUI and ns.ListingsUI.ItemRank then
+            local n = math.min(#filtered, 20)
+            for i = 1, n do
+                local rec = filtered[i]
+                local info = rec and rec.id and ownedInfo[rec.id]
+                if info and info.unit and not rankCache[rec.id] and not rankPending[rec.id] then
+                    rankPending[rec.id] = true
+                    ns.ListingsUI.ItemRank(rec.id, info.unit, function(pos)
+                        rankPending[rec.id] = nil
+                        -- 没算出来 (拍卖行没开/没搜到) 就不缓存, 下次进来再试
+                        if type(pos) == "number" then rankCache[rec.id] = pos end
+                        C_Timer.After(0, function()
+                            if frame and frame:IsShown() and page == "fav" then Render() end
+                        end)
+                    end)
+                end
+            end
+        end
+    end
+
     RefreshCount()
     Render()
 end
@@ -2274,6 +2321,18 @@ function ns.MerchantUI.Build()
     tinsert(UISpecialFrames, f:GetName())
     frame = f
     ns.merchantFrame = f
+
+    -- 拍卖行的在售挂单更新 / 拍卖行打开时, 收藏页的「售N」跟着刷新 (和「在售」窗口同源)
+    f:RegisterEvent("OWNED_AUCTIONS_UPDATED")
+    f:RegisterEvent("AUCTION_HOUSE_SHOW")
+    f:HookScript("OnEvent", function(_, event)
+        if event ~= "OWNED_AUCTIONS_UPDATED" and event ~= "AUCTION_HOUSE_SHOW" then return end
+        if ns.ListingsUI and ns.ListingsUI.OwnedInfo then
+            ownedInfo = ns.ListingsUI.OwnedInfo() or {}
+            rankCache = {}           -- 挂单 / 拍卖行数据变了, 排名要重算
+            if page == "fav" and f:IsShown() then ApplyQuery(false) end
+        end
+    end)
 
     -- 和主面板同一层级, 否则会被 EllesmereUI (背包 / 快捷操作层) 盖住。
     -- 级别比主面板高 2, 免得两个窗口叠在一起时被主面板压住。
