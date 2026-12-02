@@ -2059,7 +2059,7 @@ local function RunSellProfit()
         i = i + 1
         local rec = list[i]
         if not rec then
-            sellProfitAt = GetTime()
+            sellProfitAt = (type(time) == "function" and time()) or 0
             sellBusyItem = nil
             sellProfitBusy = false
             PaintSellProfitBtn()
@@ -2164,7 +2164,7 @@ local function ToggleSellProfit()
     end
 
     -- 1 小时内查过就直接用缓存过滤, 不重新查
-    local now = GetTime()
+    local now = (type(time) == "function" and time()) or 0
     if sellProfitAt > 0 and (now - sellProfitAt) <= SELL_PROFIT_TTL and next(sellProfitCache) then
         sellProfit = true
         PaintSellProfitBtn()

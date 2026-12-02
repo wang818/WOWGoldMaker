@@ -3663,7 +3663,9 @@ end
 -- 点「全部」可中止并恢复完整列表。
 function ns.UI.FindProfit()
     local st = ProfitState(curKey)
-    local now = (type(GetTime) == "function" and GetTime()) or 0
+    -- 旧版本用 GetTime() (登录后秒数) 存时间戳, 重载/重登后对不上, 直接当过期
+    if st.at and st.at < 1000000000 then st.at = nil end
+    local now = (type(time) == "function" and time()) or 0
 
     -- 1 小时内查过: 直接用缓存过滤, 不再逐条查价
     if st.at and st.cache and next(st.cache) and (now - st.at) <= PROFIT_TTL then
@@ -3729,7 +3731,7 @@ function ns.UI.FindProfit()
                     end
                 end
             end
-            st.at = (type(GetTime) == "function" and GetTime()) or 0
+            st.at = (type(time) == "function" and time()) or 0
             ns.Print(format("|cffe8c25a[赚金]|r 已查 %d 条, 盈利 %d 条", #list, profitable))
             if profitable == 0 then
                 ns.UI.Notify("没有赚钱的配方 —— 再点一次「全部」恢复列表", 6)
