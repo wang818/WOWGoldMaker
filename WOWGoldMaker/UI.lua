@@ -1930,12 +1930,16 @@ RenderList = function(keepScroll)
 
     local recipes = (ns.Prof.Get and ns.Prof.Get(curKey)) or {}
 
-    -- 搜索: 只看配方产物名, 不匹配原材料
+    -- 搜索: 只看配方产物名, 不匹配原材料; 名字还没回包时按物品 ID 也能搜到
     local sq = (searchEdit and searchEdit:GetText() or ""):lower()
     if sq ~= "" then
         local kept = {}
         for _, rec in ipairs(recipes) do
-            if (rec.name or ""):lower():find(sq, 1, true) then kept[#kept + 1] = rec end
+            local nm = (rec.name or ""):lower()
+            if nm:find(sq, 1, true)
+                or tostring(rec.item or ""):find(sq, 1, true) then
+                kept[#kept + 1] = rec
+            end
         end
         recipes = kept
     end

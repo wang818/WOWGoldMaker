@@ -315,6 +315,18 @@ local function itemName(id)
         if ok then name = v end
     end
 
+    -- Forever 数据库对照表: 名字和客户端同源, 还没回包时先用它顶上
+    if not name and ns.ItemNamesForever then
+        local v = ns.ItemNamesForever[id]
+        if type(v) == "string" and v ~= "" then name = v end
+    end
+
+    -- 客户端还没回包: 用商人/收藏那边已经存下来的中文名兜底
+    if not name and ns.Merchant and ns.Merchant.NameOf then
+        local ok, v = pcall(ns.Merchant.NameOf, id)
+        if ok and v then name = v end
+    end
+
     if name then
         nameCache[id] = name
         missing[id] = nil

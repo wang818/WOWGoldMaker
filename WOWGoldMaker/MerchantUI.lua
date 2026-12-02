@@ -163,6 +163,13 @@ local function RememberName(id, name)
     db.itemNames[id] = name
 end
 
+-- 已知的中文名 (客户端回包缓存 + 存档): 给专业列表等其它模块兜底,
+-- 客户端还没回包时也能显示/搜索真实名字
+function M.NameOf(id)
+    if not id then return nil end
+    return itemNameCache[id] or PersistedName(id)
+end
+
 -- 物品名字: 只在「正在画这一行」时向客户端要, 不要在筛选/排序里调 ——
 -- 那会对 985 件物品同时发查询, 服务器直接给你限流。
 -- 每件物品 30 秒最多问一次: 列表每 2 秒重画一遍, 光靠 NPC.Info 自带的 2 秒节流
@@ -201,6 +208,8 @@ local function KnownName(rec) return ItemName(rec, false) end
 -- 搜索要比三串名字: 客户端回包的本地化名、内置中文名、快照英文名。
 -- 只比其中一个的话, 中文客户端搜英文搜不到、搜中文又搜不到英文, 两边都得试。
 local function NameHas(rec, q)
+    -- 中文名对不上时, 输入物品 ID 也能命中
+    if q ~= "" and tostring(rec.id or ""):find(q, 1, true) then return true end
     local loc = itemNameCache[rec.id] or PersistedName(rec.id)
     if type(loc) == "string" and loc ~= "" and loc:lower():find(q, 1, true) then return true end
     if type(rec.zh) == "string" and rec.zh ~= "" and rec.zh:lower():find(q, 1, true) then return true end
