@@ -76,6 +76,7 @@ local sellProfitAt = 0       -- 上次查完的时间 (GetTime)
 local sellProfitRun = 0      -- 轮次 (再点一次可取消)
 local sellProfitBusy = false -- 正在逐条查价 (按钮显示「查价中」)
 local sellProfitUnit = {}    -- itemID -> 查到的 AH 最低单价 (行上显示用)
+local quoteResult = {}       -- itemID -> { unit, profit } 行内「查价」结果, 行复用后恢复用
 local sellBusyItem = nil     -- 正在查价的物品 ID (该行背景变黄 + 按钮查价中)
 local PAGE_SIZE = 20         -- 商人货架一次只画 20 条, 滚到底再加载
 local visibleCount = PAGE_SIZE
@@ -1009,6 +1010,8 @@ local function QuoteRow(r)
         local cached = AH.Price(rec.id)
         r.ahUnit = (pe and pe.unit) or (cached and cached.unit) or nil
         r.ahProfit = out and out.profit or nil
+        -- 结果按物品 ID 记住: 滚动/行复用后还能画回来
+        quoteResult[rec.id] = { unit = r.ahUnit, profit = r.ahProfit }
         ApplyAhPrice(r)
     end, nil, true)
 end
@@ -1731,9 +1734,15 @@ local function PaintItem(r, e, y, cw)
         else
             r.price:SetText("")
         end
-        -- 赚金批量查过价的物品: 重画后仍然显示 AH 价和盈亏
-        if not r.ahUnit and sellProfitUnit[rec.id] then
-            r.ahUnit = sellProfitUnit[rec.id]
+        -- 查过价的物品: 滚动/行复用重画后仍然显示 AH 价和盈亏
+        if not r.ahUnit then
+            local qc = quoteResult[rec.id]
+            if qc and qc.unit then
+                r.ahUnit = qc.unit
+                r.ahProfit = qc.profit
+            elseif sellProfitUnit[rec.id] then
+                r.ahUnit = sellProfitUnit[rec.id]
+            end
         end
         ApplyAhPrice(r)
     end
